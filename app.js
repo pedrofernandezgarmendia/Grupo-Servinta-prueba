@@ -64,12 +64,34 @@
 
   /* ---------- Demonstration unit grid ----------
      Positions are illustrative and stable across visits (same formula as the
-     previous version). They never model real inventory, and choosing a cell
-     never changes its state. */
+     previous version). They never model real inventory. Opening a unit,
+     adding it to "Mi selección" or asking about it never changes its state. */
   const projectLabels = {bani2: 'Baní II', bani1: 'Baní I', azua: 'Azua'};
   const statusLabels = {free: 'Disponible', reserved: 'Reservada', sold: 'Vendida'};
+  // Project photographs (not photographs of any individual unit).
+  const projectPhotos = {
+    bani2: [
+      ['04', [640, 1024], 'Edificios de apartamentos del proyecto Baní II'],
+      ['05', [640, 1024], 'Vista general del proyecto Baní II'],
+      ['06', [640, 1024], 'Viviendas y avance de obra del proyecto Baní II'],
+      ['07', [640, 1024], 'Avance de construcción del proyecto Baní II'],
+      ['21', [640, 1024], 'Panorámica del proyecto Baní II en construcción'],
+      ['20', [640, 800], 'Vista aérea del entorno del proyecto Baní II']
+    ],
+    bani1: [['08', [640, 800], 'Vista aérea del residencial Baní I']],
+    azua: [['11', [640, 800], 'Vista aérea del proyecto de Azua']]
+  };
+  const MAX_SELECTION = 3;
   const grid = $('unit-grid');
-  let gridProject = 'bani2', gridFilter = 'all', selectedUnit = null, focusIndex = 0;
+  const sheet = $('unit-sheet');
+  let gridProject = 'bani2', gridFilter = 'all', focusIndex = 0;
+  let formRefs = [];      // references attached to the inquiry form
+  let selection = [];     // "Mi selección" (max 3)
+  let sheetUnit = null, sheetOpener = null;
+  const refKey = r => `${r.project}#${r.number}`;
+  const refText = r => `${projectLabels[r.project]} · #${r.number}`;
+  const inSelection = r => selection.some(s => refKey(s) === refKey(r));
+  const announce = text => { $('sr-status').textContent = ''; setTimeout(() => { $('sr-status').textContent = text; }, 30); };
 
   function projectData(key) {
     const card = document.querySelector(`[data-inventory-project="${key}"]`);
@@ -80,12 +102,22 @@
     return rank < d.free ? 'free' : rank < d.free + d.reserved ? 'reserved' : 'sold';
   }
   function cells() { return [...grid.querySelectorAll('.unit-cell')]; }
+  function cellFor(r) { return r.project === gridProject ? grid.querySelector(`.unit-cell[data-unit="${r.number}"]`) : null; }
   function setFocusable(index, focus = false) {
     const list = cells();
     if (!list.length) return;
     focusIndex = Math.max(0, Math.min(index, list.length - 1));
     list.forEach((c, i) => { c.tabIndex = i === focusIndex ? 0 : -1; });
     if (focus) { list[focusIndex].focus({preventScroll: true}); list[focusIndex].scrollIntoView({block: 'nearest'}); }
+  }
+  function decorateCell(cell) {
+    if (cell.dataset.status !== 'free') return;
+    const r = {project: gridProject, number: cell.dataset.unit};
+    const picked = inSelection(r);
+    const isRef = formRefs.some(f => refKey(f) === refKey(r));
+    cell.classList.toggle('in-selection', picked);
+    cell.classList.toggle('is-ref', isRef);
+    cell.setAttribute('aria-label', `Vivienda ${r.number}, ${projectLabels[gridProject]}. Disponible en la demostración${picked ? '. En tu selección' : ''}. Ver ficha`);
   }
   function renderUnitGrid() {
     const d = projectData(gridProject);
@@ -103,29 +135,28 @@
       cell.dataset.unit = number;
       cell.dataset.status = status;
       cell.tabIndex = -1;
-      const isSelected = selectedUnit && selectedUnit.project === gridProject && selectedUnit.number === number;
       if (status === 'free') {
-        cell.setAttribute('aria-pressed', String(Boolean(isSelected)));
-        cell.setAttribute('aria-label', `Vivienda ${number}, ${label}. Disponible en la demostración. Pedir información`);
+        cell.setAttribute('aria-haspopup', 'dialog');
         if (firstFree < 0) firstFree = shown;
       } else {
         cell.setAttribute('aria-disabled', 'true');
         cell.setAttribute('aria-label', `Vivienda ${number}, ${label}. ${statusLabels[status]} en la demostración`);
       }
-      cell.innerHTML = `<span class="unit-number">${number}</span><span class="unit-tag" aria-hidden="true">${status === 'free' ? 'Libre' : status === 'reserved' ? 'Reserv.' : 'Vendida'}</span>`;
+      cell.innerHTML = `<span class="unit-number">${number}</span><span class="unit-tag" aria-hidden="true">${status === 'free' ? 'Libre' : status === 'reserved' ? 'Reserv.' : 'Vendida'}</span><span class="unit-pick" aria-hidden="true">★</span>`;
       fragment.appendChild(cell);
       shown++;
     }
     grid.replaceChildren(fragment);
+    cells().forEach(decorateCell);
     grid.setAttribute('aria-label', `Viviendas de demostración de ${label}`);
     const filterText = gridFilter === 'all' ? '' : ` · filtro: ${statusLabels[gridFilter].toLowerCase()}s`;
     $('unit-grid-summary').textContent = `${label} · ${d.free} disponibles · ${d.reserved} reservadas · ${d.sold} vendidas (recuento de referencia). Mostrando ${shown} de ${d.total} casillas${filterText}.`;
     $('unit-empty').hidden = shown !== 0;
     grid.hidden = shown === 0;
     grid.scrollTop = 0;
-    const selectedIdx = cells().findIndex(c => c.getAttribute('aria-pressed') === 'true');
-    setFocusable(selectedIdx >= 0 ? selectedIdx : Math.max(firstFree, 0));
+    setFocusable(Math.max(firstFree, 0));
   }
+  function refreshCells() { cells().forEach(decorateCell); }
   function columns() {
     const list = cells();
     if (list.length < 2) return 1;
@@ -133,23 +164,11 @@
     const n = list.findIndex(c => c.offsetTop !== top);
     return n === -1 ? list.length : n;
   }
-  function chooseUnit(cell) {
-    if (!cell || cell.dataset.status !== 'free') return;
-    selectedUnit = {project: gridProject, number: cell.dataset.unit};
-    cells().forEach(c => { if (c.dataset.status === 'free') c.setAttribute('aria-pressed', String(c === cell)); });
-    $('proyecto').value = projectLabels[gridProject];
-    $('interes').value = 'Precios y disponibilidad';
-    $('unit-selection-label').textContent = `${projectLabels[gridProject]} · referencia de vivienda #${cell.dataset.unit} (demostración)`;
-    $('unit-selection').hidden = false;
-    invalidateMessage();
-    goToForm();
-    track('unit_information_start', {project: projectLabels[gridProject]});
-  }
   grid.addEventListener('click', event => {
     const cell = event.target.closest('.unit-cell');
     if (!cell) return;
     setFocusable(cells().indexOf(cell));
-    chooseUnit(cell);
+    if (cell.dataset.status === 'free') openSheet({project: gridProject, number: cell.dataset.unit}, cell);
   });
   grid.addEventListener('keydown', event => {
     const list = cells();
@@ -157,10 +176,7 @@
     if (current < 0) return;
     const cols = columns();
     const moves = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols, Home: -current, End: list.length - 1 - current, PageDown: cols * 5, PageUp: -cols * 5};
-    if (event.key in moves) {
-      event.preventDefault();
-      setFocusable(current + moves[event.key], true);
-    }
+    if (event.key in moves) { event.preventDefault(); setFocusable(current + moves[event.key], true); }
   });
   function setGridProject(key) {
     gridProject = key;
@@ -173,20 +189,152 @@
     document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
     renderUnitGrid();
   }));
+
+  /* ---------- Unit sheet (side panel on desktop, sheet on mobile) ---------- */
+  function photoSrc(n, w) { return `assets/photo-${n}-${w}.webp`; }
+  function showSheetPhoto(index) {
+    const photos = projectPhotos[sheetUnit.project];
+    const [n, widths, alt] = photos[index];
+    const img = $('sheet-photo');
+    img.src = photoSrc(n, widths[widths.length - 1]);
+    img.srcset = widths.map(w => `${photoSrc(n, w)} ${w}w`).join(', ');
+    img.alt = `${alt}. Fotografía del proyecto, no de esta vivienda.`;
+    $('sheet-photo-count').textContent = photos.length > 1 ? `Foto ${index + 1} de ${photos.length}` : '';
+    $('sheet-thumbs').querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', String(i === index)));
+  }
+  function updateSheetActions() {
+    if (!sheetUnit) return;
+    const picked = inSelection(sheetUnit);
+    const full = selection.length >= MAX_SELECTION;
+    const add = $('sheet-add');
+    add.textContent = picked ? 'Quitar de mi selección' : 'Añadir a mi selección';
+    add.setAttribute('aria-pressed', String(picked));
+    add.disabled = !picked && full;
+    $('sheet-selection-note').textContent = picked
+      ? `En tu selección (${selection.length} de ${MAX_SELECTION}).`
+      : full ? `Tu selección está completa (${MAX_SELECTION} de ${MAX_SELECTION}). Quita una referencia para añadir otra.`
+        : `Puedes guardar hasta ${MAX_SELECTION} referencias para consultarlas juntas (${selection.length} de ${MAX_SELECTION}).`;
+  }
+  function openSheet(ref, opener) {
+    sheetUnit = ref;
+    sheetOpener = opener;
+    $('sheet-project').textContent = projectLabels[ref.project];
+    $('sheet-ref').textContent = `#${ref.number}`;
+    $('sheet-title').textContent = `Vivienda ${ref.number} · ${projectLabels[ref.project]}`;
+    const photos = projectPhotos[ref.project];
+    $('sheet-thumbs').replaceChildren(...photos.map(([n, , alt], i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sheet-thumb';
+      b.setAttribute('aria-label', `Ver foto ${i + 1} del proyecto: ${alt}`);
+      b.innerHTML = `<img src="${photoSrc(n, 640)}" alt="" loading="lazy" decoding="async">`;
+      b.addEventListener('click', () => showSheetPhoto(i));
+      return b;
+    }));
+    $('sheet-thumbs').hidden = photos.length < 2;
+    showSheetPhoto(0);
+    updateSheetActions();
+    sheet.showModal();
+    $('sheet-title').focus();
+    track('unit_sheet_open', {project: projectLabels[ref.project]});
+  }
+  sheet.addEventListener('close', () => {
+    const r = sheetUnit;
+    sheetUnit = null;
+    if (sheet.dataset.keepFocus === 'true') { delete sheet.dataset.keepFocus; return; }
+    const target = (r && cellFor(r)) || sheetOpener;
+    if (target && document.contains(target)) target.focus({preventScroll: true});
+  });
+  $('sheet-info').addEventListener('click', () => {
+    const r = sheetUnit;
+    sheet.dataset.keepFocus = 'true';
+    sheet.close();
+    attachRefsToForm([r], 'unit_information_start');
+  });
+  $('sheet-add').addEventListener('click', () => {
+    const r = sheetUnit;
+    if (inSelection(r)) removeFromSelection(r);
+    else addToSelection(r);
+    updateSheetActions();
+  });
+
+  /* ---------- Mi selección (max 3, never reserves) ---------- */
+  function addToSelection(r) {
+    if (inSelection(r) || selection.length >= MAX_SELECTION) return;
+    selection.push({...r});
+    renderSelection();
+    announce(`${refText(r)} añadida a tu selección (${selection.length} de ${MAX_SELECTION}).`);
+    track('selection_add', {project: projectLabels[r.project], size: selection.length});
+  }
+  function removeFromSelection(r) {
+    selection = selection.filter(s => refKey(s) !== refKey(r));
+    renderSelection();
+    announce(`${refText(r)} quitada de tu selección (${selection.length} de ${MAX_SELECTION}).`);
+  }
+  function renderSelection() {
+    const bar = $('selection-bar');
+    bar.hidden = selection.length === 0;
+    document.body.classList.toggle('has-selection', selection.length > 0);
+    $('selection-count').textContent = `${selection.length}/${MAX_SELECTION}`;
+    $('selection-items').replaceChildren(...selection.map(r => {
+      const li = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = refText(r);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'selection-remove';
+      remove.setAttribute('aria-label', `Quitar ${projectLabels[r.project]}, referencia ${r.number}, de mi selección`);
+      remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        const idx = selection.findIndex(s => refKey(s) === refKey(r));
+        removeFromSelection(r);
+        const buttons = $('selection-items').querySelectorAll('.selection-remove');
+        const next = buttons[Math.min(idx, buttons.length - 1)];
+        if (next) next.focus(); else setFocusable(focusIndex, true);
+      });
+      li.append(label, remove);
+      return li;
+    }));
+    refreshCells();
+    updateSheetActions();
+  }
+  $('selection-consult').addEventListener('click', () => {
+    if (!selection.length) return;
+    attachRefsToForm(selection.map(r => ({...r})), 'selection_consult');
+  });
+
+  /* ---------- References attached to the form ---------- */
+  function attachRefsToForm(refs, event) {
+    formRefs = refs;
+    const projects = [...new Set(refs.map(r => r.project))];
+    $('proyecto').value = projectLabels[projects[0]];
+    $('interes').value = 'Precios y disponibilidad';
+    const list = $('unit-selection-list');
+    list.replaceChildren(...refs.map(r => { const li = document.createElement('li'); li.textContent = `${refText(r)} (demostración)`; return li; }));
+    $('unit-selection-label').textContent = refs.length === 1 ? 'Referencia de vivienda' : `${refs.length} referencias de vivienda`;
+    $('unit-selection').hidden = false;
+    refreshCells();
+    invalidateMessage();
+    goToForm();
+    track(event, {projects: projects.map(p => projectLabels[p]).join(', '), size: refs.length});
+  }
   function clearSelectedUnit() {
-    selectedUnit = null;
+    formRefs = [];
     $('unit-selection').hidden = true;
-    cells().forEach(c => { if (c.dataset.status === 'free') c.setAttribute('aria-pressed', 'false'); });
+    refreshCells();
     invalidateMessage();
   }
   $('clear-unit').addEventListener('click', () => { clearSelectedUnit(); $('nombre').focus(); });
-  $('proyecto').addEventListener('change', () => { if (selectedUnit && projectLabels[selectedUnit.project] !== $('proyecto').value) clearSelectedUnit(); });
+  $('proyecto').addEventListener('change', () => {
+    if (formRefs.length && !formRefs.some(r => projectLabels[r.project] === $('proyecto').value)) clearSelectedUnit();
+  });
   $('back-to-grid').addEventListener('click', event => {
     event.preventDefault();
-    if (selectedUnit && selectedUnit.project !== gridProject) setGridProject(selectedUnit.project);
+    const first = formRefs[0];
+    if (first && first.project !== gridProject) setGridProject(first.project);
     $('disponibilidad').querySelector('.unit-explorer').scrollIntoView({behavior: scrollBehavior()});
-    const selected = cells().find(c => c.getAttribute('aria-pressed') === 'true');
-    setFocusable(selected ? cells().indexOf(selected) : focusIndex, true);
+    const target = first && cellFor(first);
+    setFocusable(target ? cells().indexOf(target) : focusIndex, true);
   });
 
   /* ---------- Mortgage calculator ---------- */
@@ -289,11 +437,17 @@
     const project = $('proyecto').value, topic = $('interes').value;
     const place = $('ubicacion-cliente').value.trim();
     const message = $('mensaje').value.trim();
-    const lines = [`Hola, equipo de Grupo Servinta. Soy ${name}.`, '', `Me interesa: ${project}.`, `Quisiera conocer: ${topic}.`];
+    const refProjects = [...new Set(formRefs.map(r => projectLabels[r.project]))];
+    const interestLine = refProjects.length > 1 ? `Me interesan: ${refProjects.join(', ')}.` : `Me interesa: ${project}.`;
+    const lines = [`Hola, equipo de Grupo Servinta. Soy ${name}.`, '', interestLine, `Quisiera conocer: ${topic}.`];
     if (place) lines.push(`Te escribo desde: ${place}.`);
-    if (selectedUnit && projectLabels[selectedUnit.project] === project) {
-      lines.push('', `Referencia de vivienda: #${selectedUnit.number} · ${project}.`,
+    if (formRefs.length === 1) {
+      const r = formRefs[0];
+      lines.push('', `Referencia de vivienda: #${r.number} · ${projectLabels[r.project]}.`,
         'La elegí en la cuadrícula de demostración de la web. Entiendo que es ilustrativa: por favor, confirmadme a qué unidad real corresponde y si está disponible.');
+    } else if (formRefs.length > 1) {
+      lines.push('', 'Referencias de vivienda que me interesan:', ...formRefs.map(r => `• ${projectLabels[r.project]} · #${r.number}`),
+        'Las elegí en la cuadrícula de demostración de la web. Entiendo que son ilustrativas: por favor, confirmadme a qué unidades reales corresponden y si están disponibles.');
     }
     if (message) lines.push('', message);
     if ($('incluir-simulacion').checked && simulation) {
