@@ -203,7 +203,7 @@
     $('sheet-thumbs').querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', String(i === index)));
   }
   function updateSheetActions() {
-    if (!sheetUnit) return;
+    if (!sheetUnit || !sheet.open) return;
     const picked = inSelection(sheetUnit);
     const full = selection.length >= MAX_SELECTION;
     const add = $('sheet-add');
@@ -233,26 +233,28 @@
     }));
     $('sheet-thumbs').hidden = photos.length < 2;
     showSheetPhoto(0);
-    updateSheetActions();
     sheet.showModal();
+    updateSheetActions();
     $('sheet-title').focus();
     track('unit_sheet_open', {project: projectLabels[ref.project]});
   }
   sheet.addEventListener('close', () => {
+    if (sheet.open) return; // reopened before this event was delivered
     const r = sheetUnit;
-    sheetUnit = null;
     if (sheet.dataset.keepFocus === 'true') { delete sheet.dataset.keepFocus; return; }
     const target = (r && cellFor(r)) || sheetOpener;
     if (target && document.contains(target)) target.focus({preventScroll: true});
   });
   $('sheet-info').addEventListener('click', () => {
     const r = sheetUnit;
+    if (!r) return;
     sheet.dataset.keepFocus = 'true';
     sheet.close();
     attachRefsToForm([r], 'unit_information_start');
   });
   $('sheet-add').addEventListener('click', () => {
     const r = sheetUnit;
+    if (!r) return;
     if (inSelection(r)) removeFromSelection(r);
     else addToSelection(r);
     updateSheetActions();
