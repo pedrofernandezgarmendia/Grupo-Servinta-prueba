@@ -54,12 +54,140 @@
   }
   document.querySelectorAll('[data-inquiry]').forEach(button => button.addEventListener('click', () => {
     const topic = button.dataset.interest || 'Precios y disponibilidad';
+    clearSelectedUnit();
     $('proyecto').value = button.dataset.inquiry;
     $('interes').value = topic;
     invalidateMessage();
     goToForm();
     track('inquiry_start', {project: button.dataset.inquiry, topic});
   }));
+
+  /* ---------- Demonstration unit grid ----------
+     Positions are illustrative and stable across visits (same formula as the
+     previous version). They never model real inventory, and choosing a cell
+     never changes its state. */
+  const projectLabels = {bani2: 'Baní II', bani1: 'Baní I', azua: 'Azua'};
+  const statusLabels = {free: 'Disponible', reserved: 'Reservada', sold: 'Vendida'};
+  const grid = $('unit-grid');
+  let gridProject = 'bani2', gridFilter = 'all', selectedUnit = null, focusIndex = 0;
+
+  function projectData(key) {
+    const card = document.querySelector(`[data-inventory-project="${key}"]`);
+    return {total: Number(card.dataset.total), free: Number(card.dataset.free), reserved: Number(card.dataset.reserved), sold: Number(card.dataset.sold)};
+  }
+  function unitStatus(index, d) {
+    const rank = (index * 137 + 37) % d.total;
+    return rank < d.free ? 'free' : rank < d.free + d.reserved ? 'reserved' : 'sold';
+  }
+  function cells() { return [...grid.querySelectorAll('.unit-cell')]; }
+  function setFocusable(index, focus = false) {
+    const list = cells();
+    if (!list.length) return;
+    focusIndex = Math.max(0, Math.min(index, list.length - 1));
+    list.forEach((c, i) => { c.tabIndex = i === focusIndex ? 0 : -1; });
+    if (focus) { list[focusIndex].focus({preventScroll: true}); list[focusIndex].scrollIntoView({block: 'nearest'}); }
+  }
+  function renderUnitGrid() {
+    const d = projectData(gridProject);
+    const label = projectLabels[gridProject];
+    document.querySelectorAll('[data-count]').forEach(el => { el.textContent = d[el.dataset.count === 'all' ? 'total' : el.dataset.count]; });
+    const fragment = document.createDocumentFragment();
+    let shown = 0, firstFree = -1;
+    for (let index = 0; index < d.total; index++) {
+      const status = unitStatus(index, d);
+      if (gridFilter !== 'all' && gridFilter !== status) continue;
+      const number = String(index + 1).padStart(3, '0');
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = `unit-cell unit-${status}`;
+      cell.dataset.unit = number;
+      cell.dataset.status = status;
+      cell.tabIndex = -1;
+      const isSelected = selectedUnit && selectedUnit.project === gridProject && selectedUnit.number === number;
+      if (status === 'free') {
+        cell.setAttribute('aria-pressed', String(Boolean(isSelected)));
+        cell.setAttribute('aria-label', `Vivienda ${number}, ${label}. Disponible en la demostración. Pedir información`);
+        if (firstFree < 0) firstFree = shown;
+      } else {
+        cell.setAttribute('aria-disabled', 'true');
+        cell.setAttribute('aria-label', `Vivienda ${number}, ${label}. ${statusLabels[status]} en la demostración`);
+      }
+      cell.innerHTML = `<span class="unit-number">${number}</span><span class="unit-tag" aria-hidden="true">${status === 'free' ? 'Libre' : status === 'reserved' ? 'Reserv.' : 'Vendida'}</span>`;
+      fragment.appendChild(cell);
+      shown++;
+    }
+    grid.replaceChildren(fragment);
+    grid.setAttribute('aria-label', `Viviendas de demostración de ${label}`);
+    const filterText = gridFilter === 'all' ? '' : ` · filtro: ${statusLabels[gridFilter].toLowerCase()}s`;
+    $('unit-grid-summary').textContent = `${label} · ${d.free} disponibles · ${d.reserved} reservadas · ${d.sold} vendidas (recuento de referencia). Mostrando ${shown} de ${d.total} casillas${filterText}.`;
+    $('unit-empty').hidden = shown !== 0;
+    grid.hidden = shown === 0;
+    grid.scrollTop = 0;
+    const selectedIdx = cells().findIndex(c => c.getAttribute('aria-pressed') === 'true');
+    setFocusable(selectedIdx >= 0 ? selectedIdx : Math.max(firstFree, 0));
+  }
+  function columns() {
+    const list = cells();
+    if (list.length < 2) return 1;
+    const top = list[0].offsetTop;
+    const n = list.findIndex(c => c.offsetTop !== top);
+    return n === -1 ? list.length : n;
+  }
+  function chooseUnit(cell) {
+    if (!cell || cell.dataset.status !== 'free') return;
+    selectedUnit = {project: gridProject, number: cell.dataset.unit};
+    cells().forEach(c => { if (c.dataset.status === 'free') c.setAttribute('aria-pressed', String(c === cell)); });
+    $('proyecto').value = projectLabels[gridProject];
+    $('interes').value = 'Precios y disponibilidad';
+    $('unit-selection-label').textContent = `${projectLabels[gridProject]} · referencia de vivienda #${cell.dataset.unit} (demostración)`;
+    $('unit-selection').hidden = false;
+    invalidateMessage();
+    goToForm();
+    track('unit_information_start', {project: projectLabels[gridProject]});
+  }
+  grid.addEventListener('click', event => {
+    const cell = event.target.closest('.unit-cell');
+    if (!cell) return;
+    setFocusable(cells().indexOf(cell));
+    chooseUnit(cell);
+  });
+  grid.addEventListener('keydown', event => {
+    const list = cells();
+    const current = list.indexOf(document.activeElement);
+    if (current < 0) return;
+    const cols = columns();
+    const moves = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols, Home: -current, End: list.length - 1 - current, PageDown: cols * 5, PageUp: -cols * 5};
+    if (event.key in moves) {
+      event.preventDefault();
+      setFocusable(current + moves[event.key], true);
+    }
+  });
+  function setGridProject(key) {
+    gridProject = key;
+    document.querySelectorAll('[data-grid-project]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.gridProject === key)));
+    renderUnitGrid();
+  }
+  document.querySelectorAll('[data-grid-project]').forEach(button => button.addEventListener('click', () => setGridProject(button.dataset.gridProject)));
+  document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
+    gridFilter = button.dataset.filter;
+    document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+    renderUnitGrid();
+  }));
+  function clearSelectedUnit() {
+    selectedUnit = null;
+    $('unit-selection').hidden = true;
+    cells().forEach(c => { if (c.dataset.status === 'free') c.setAttribute('aria-pressed', 'false'); });
+    invalidateMessage();
+  }
+  $('clear-unit').addEventListener('click', () => { clearSelectedUnit(); $('nombre').focus(); });
+  $('proyecto').addEventListener('change', () => { if (selectedUnit && projectLabels[selectedUnit.project] !== $('proyecto').value) clearSelectedUnit(); });
+  $('back-to-grid').addEventListener('click', event => {
+    event.preventDefault();
+    if (selectedUnit && selectedUnit.project !== gridProject) setGridProject(selectedUnit.project);
+    $('disponibilidad').querySelector('.unit-explorer').scrollIntoView({behavior: scrollBehavior()});
+    const selected = cells().find(c => c.getAttribute('aria-pressed') === 'true');
+    setFocusable(selected ? cells().indexOf(selected) : focusIndex, true);
+  });
 
   /* ---------- Mortgage calculator ---------- */
   const PRICE_MIN = 1000000, PRICE_MAX = 10000000;
@@ -163,6 +291,10 @@
     const message = $('mensaje').value.trim();
     const lines = [`Hola, equipo de Grupo Servinta. Soy ${name}.`, '', `Me interesa: ${project}.`, `Quisiera conocer: ${topic}.`];
     if (place) lines.push(`Te escribo desde: ${place}.`);
+    if (selectedUnit && projectLabels[selectedUnit.project] === project) {
+      lines.push('', `Referencia de vivienda: #${selectedUnit.number} · ${project}.`,
+        'La elegí en la cuadrícula de demostración de la web. Entiendo que es ilustrativa: por favor, confirmadme a qué unidad real corresponde y si está disponible.');
+    }
     if (message) lines.push('', message);
     if ($('incluir-simulacion').checked && simulation) {
       const s = simulation;
@@ -278,5 +410,6 @@
     else if (previousChoice !== 'rejected') $('analytics-banner').hidden = false;
   }
 
+  renderUnitGrid();
   updateCalculator();
 })();
